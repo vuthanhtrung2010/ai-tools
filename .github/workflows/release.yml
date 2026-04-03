@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          set -euo pipefail
+
+          APP_NAME="ai-tooling"
+          VERSION="${GITHUB_REF_NAME}"
+          EXT=""
+
+          if [ "$GOOS" = "windows" ]; then
+            EXT=".exe"
+          fi
+
+          BIN_NAME="${APP_NAME}${EXT}"
+          ARTIFACT_BASENAME="${APP_NAME}_${VERSION}_${GOOS}_${GOARCH}"
+
+          mkdir -p dist pkg
+
+          go build -trimpath -ldflags="-s -w" -o "dist/${BIN_NAME}" .
+
+          if [ "$GOOS" = "windows" ]; then
+            cp "dist/${BIN_NAME}" "pkg/${BIN_NAME}"
+            (cd pkg && zip -q "../dist/${ARTIFACT_BASENAME}.zip" "${BIN_NAME}")
+          else
+            cp "dist/${BIN_NAME}" "pkg/${BIN_NAME}"
+            tar -czf "dist/${ARTIFACT_BASENAME}.tar.gz" -C pkg "${BIN_NAME}"
+          fi
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}
